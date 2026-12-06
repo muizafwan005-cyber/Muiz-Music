@@ -1,3 +1,643 @@
+package com.muiz.music
+
+import android.Manifest
+import android.content.ComponentName
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.audiofx.BassBoost
+import android.media.audiofx.Equalizer
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.inputmethod.EditorInfo
+import android.widget.*
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import java.util.Locale
+
+private class SimpleTextWatcher(private val changed: (String) -> Unit) : TextWatcher {
+    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+        changed(s?.toString().orEmpty())
+    }
+    override fun afterTextChanged(s: Editable?) {}
+}
+
+class MainActivity : AppCompatActivity() {
+    private val songs = mutableListOf<Song>()
+    private val visibleSongs = mutableListOf<Song>()
+    private val favorites = linkedSetOf<Long>()
+
+    private lateinit var root: LinearLayout
+    private lateinit var songList: LinearLayout
+    private lateinit var status: TextView
+    private lateinit var search: EditText
+    private lateinit var nowTitle: TextView
+    private lateinit var nowArtist: TextView
+    private lateinit var nowArt: ImageView
+    private lateinit var playButton: Button
+    private lateinit var favoriteButton: Button
+    private lateinit var shuffleButton: Button
+    private lateinit var repeatButton: Button
+    private lateinit var progressBar: SeekBar
+    private lateinit var elapsedText: TextView
+    private lateinit var totalText: TextView
+
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var controller: MediaController? = null
+    private var playerListener: Player.Listener? = null
+    private var equalizer: Equalizer? = null
+    private var bassBoost: BassBoost? = null
+    private var effectSessionId = 0
+    private var showFavorites = false
+    private var repeatMode = Player.REPEAT_MODE_OFF
+    private var shuffle = false
+    private var userSeeking = false
+    private val requestCode = 501
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val progressUpdater = object : Runnable {
+        override fun run() {
+            updateProgress()
+            mainHandler.postDelayed(this, 500)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.statusBarColor = BG
+        window.navigationBarColor = BG
+        favorites.addAll(
+            getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getStringSet(KEY_FAVORITES, emptySet())
+                ?.mapNotNull { it.toLongOrNull() }.orEmpty()
+        )
+        buildUi()
+        connectController()
+        if (hasAudioPermission()) scanSongs() else requestAudioPermission()
+        requestNotificationPermission()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        connectController()
+        mainHandler.post(progressUpdater)
+    }
+
+    override fun onStop() {
+        mainHandler.removeCallbacks(progressUpdater)
+        controller?.let { c -> playerListener?.let(c::removeListener) }
+        playerListener = null
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+        controller = null
+        releaseAudioEffects()
+        super.onStop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::songList.isInitialized && hasAudioPermission()) scanSongs()
+    }
+
+    private fun connectController() {
+        if (controllerFuture != null) return
+        val token = SessionToken(this, ComponentName(this, MusicService::class.java))
+        val future = MediaController.Builder(this, token).buildAsync()
+        controllerFuture = future
+        future.addListener({
+            try {
+                val connected = future.get()
+                controller = connected
+                playerListener = object : Player.Listener {
+                    override fun onIsPlayingChanged(isPlaying: Boolean) = refreshNowPlaying()
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = refreshNowPlaying()
+                    override fun onPlaybackStateChanged(playbackState: Int) = refreshNowPlaying()
+                    override fun onRepeatModeChanged(mode: Int) {
+                        repeatMode = mode
+                        updateModeButtons()
+                    }
+                    override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                        shuffle = shuffleModeEnabled
+                        updateModeButtons()
+                    }
+                }
+                connected.addListener(playerListener!!)
+                repeatMode = connected.repeatMode
+                shuffle = connected.shuffleModeEnabled
+                refreshNowPlaying()
+            } catch (e: Exception) {
+                status.text = "Gagal menghubungkan pemutar: ${e.cause?.message ?: e.message}"
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun buildUi() {
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(10))
+            setBackgroundColor(BG)
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val heading = TextView(this).apply {
+            text = "Muiz Music"
+            textSize = 28f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val favTab = Button(this).apply {
+            text = "♡ Favorit"
+            setOnClickListener {
+                showFavorites = !showFavorites
+                text = if (showFavorites) "♥ Favorit" else "♡ Favorit"
+                renderSongs()
+            }
+        }
+        header.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(favTab)
+        root.addView(header)
+        root.addView(TextView(this).apply {
+            text = "OFFLINE PLAYER  •  TANPA IKLAN"
+            textSize = 11f
+            setTextColor(PURPLE)
+            setPadding(0, dp(3), 0, dp(12))
+        })
+
+        search = EditText(this).apply {
+            hint = "Cari lagu, artis, album..."
+            setHintTextColor(MUTED)
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setSingleLine(true)
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setPadding(dp(14), 0, dp(14), 0)
+            background = rounded(CARD, dp(13))
+            addTextChangedListener(SimpleTextWatcher { renderSongs() })
+        }
+        root.addView(search, LinearLayout.LayoutParams(-1, dp(48)))
+
+        status = TextView(this).apply {
+            text = "Memindai koleksi musik..."
+            textSize = 12f
+            setTextColor(PURPLE)
+            setPadding(0, dp(10), 0, dp(7))
+        }
+        root.addView(status)
+        songList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply {
+            addView(songList)
+            isFillViewport = true
+        }
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val now = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(13), dp(12), dp(13), dp(10))
+            background = rounded(Color.rgb(39, 30, 58), dp(18))
+        }
+        val topLine = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        nowArt = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setImageResource(android.R.drawable.ic_media_play)
+            background = rounded(CARD, dp(10))
+        }
+        topLine.addView(nowArt, LinearLayout.LayoutParams(dp(54), dp(54)))
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(11), 0, 0, 0)
+        }
+        nowTitle = TextView(this).apply {
+            text = "Belum ada lagu diputar"
+            textSize = 14f
+            maxLines = 1
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        nowArtist = TextView(this).apply {
+            text = "Pilih lagu dari koleksi"
+            textSize = 11f
+            maxLines = 1
+            setTextColor(MUTED)
+        }
+        info.addView(nowTitle)
+        info.addView(nowArtist)
+        topLine.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+        val expand = Button(this).apply {
+            text = "⤢"
+            setOnClickListener { showFullNowPlaying() }
+        }
+        topLine.addView(expand)
+        now.addView(topLine)
+
+        val timeRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        elapsedText = TextView(this).apply { text = "0:00"; textSize = 10f; setTextColor(MUTED) }
+        totalText = TextView(this).apply { text = "0:00"; textSize = 10f; setTextColor(MUTED); gravity = Gravity.END }
+        timeRow.addView(elapsedText)
+        progressBar = SeekBar(this).apply {
+            max = 1000
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onStartTrackingTouch(seekBar: SeekBar?) { userSeeking = true }
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    val c = controller
+                    if (c != null && c.duration > 0) c.seekTo(c.duration * (progress / 1000L))
+                    userSeeking = false
+                }
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {}
+            })
+        }
+        timeRow.addView(progressBar, LinearLayout.LayoutParams(0, dp(28), 1f))
+        timeRow.addView(totalText)
+        now.addView(timeRow)
+
+        val controls = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            orientation = LinearLayout.HORIZONTAL
+        }
+        shuffleButton = control("🔀") { toggleShuffle() }
+        val prev = control("⏮") { controller?.seekToPreviousMediaItem() }
+        playButton = control("▶") { togglePlay() }
+        val next = control("⏭") { controller?.seekToNextMediaItem() }
+        favoriteButton = control("♡") { toggleCurrentFavorite() }
+        repeatButton = control("↻") { cycleRepeatMode() }
+        listOf(shuffleButton, prev, playButton, next, favoriteButton, repeatButton).forEach { controls.addView(it) }
+        now.addView(controls)
+        root.addView(now, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+
+        val effects = Button(this).apply {
+            text = "EQUALIZER  •  BASS BOOST"
+            setOnClickListener { showEqualizer() }
+        }
+        root.addView(effects)
+        setContentView(root)
+    }
+
+    private fun control(label: String, action: () -> Unit) = Button(this).apply {
+        text = label
+        textSize = 16f
+        minWidth = dp(42)
+        setPadding(dp(3), 0, dp(3), 0)
+        setOnClickListener { action() }
+    }
+
+    private fun hasAudioPermission(): Boolean {
+        val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+        else Manifest.permission.READ_EXTERNAL_STORAGE
+        return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestAudioPermission() {
+        val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+        else Manifest.permission.READ_EXTERNAL_STORAGE
+        ActivityCompat.requestPermissions(this, arrayOf(permission), requestCode)
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
+                this, Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 502)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, results)
+        if (requestCode == this.requestCode && results.firstOrNull() == PackageManager.PERMISSION_GRANTED) scanSongs()
+        else if (requestCode == this.requestCode) status.text = "Izin audio diperlukan untuk membaca lagu."
+    }
+
+    private fun scanSongs() {
+        songs.clear()
+        val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.DURATION
+        )
+        try {
+            contentResolver.query(
+                collection, projection, "${MediaStore.Audio.Media.IS_MUSIC} != 0", null,
+                "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
+            )?.use { cursor ->
+                val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val titleColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+                val artistColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+                val albumColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+                val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                while (cursor.moveToNext()) {
+                    val songId = cursor.getLong(idColumn)
+                    songs.add(
+                        Song(
+                            songId,
+                            cursor.getString(titleColumn) ?: "Tanpa judul",
+                            cursor.getString(artistColumn)?.takeIf { it != "<unknown>" } ?: "Artis tidak diketahui",
+                            cursor.getString(albumColumn) ?: "",
+                            android.content.ContentUris.withAppendedId(collection, songId),
+                            cursor.getLong(durationColumn)
+                        )
+                    )
+                }
+            }
+            status.text = "${songs.size} lagu ditemukan • koleksi diperbarui"
+            renderSongs()
+            refreshNowPlaying()
+        } catch (e: Exception) {
+            status.text = "Gagal scan: ${e.localizedMessage}"
+        }
+    }
+
+    private fun renderSongs() {
+        if (!::songList.isInitialized) return
+        songList.removeAllViews()
+        val query = search.text?.toString()?.trim()?.lowercase(Locale.getDefault()).orEmpty()
+        visibleSongs.clear()
+        visibleSongs.addAll(
+            songs.filter { song ->
+                (!showFavorites || favorites.contains(song.id)) &&
+                    (query.isEmpty() || song.title.lowercase().contains(query) ||
+                        song.artist.lowercase().contains(query) || song.album.lowercase().contains(query))
+            }
+        )
+
+        if (visibleSongs.isEmpty()) {
+            songList.addView(TextView(this).apply {
+                text = when {
+                    showFavorites && songs.isNotEmpty() -> "Belum ada lagu favorit. Tekan ♡ pada lagu untuk menambahkannya."
+                    songs.isEmpty() -> "Belum ada lagu. Simpan MP3 di memori HP."
+                    else -> "Lagu tidak ditemukan."
+                }
+                setTextColor(MUTED)
+                setPadding(dp(8), dp(20), dp(8), dp(20))
+            })
+            return
+        }
+
+        visibleSongs.forEachIndexed { index, song ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(9), dp(5), dp(9))
+                background = rounded(CARD, dp(14))
+            }
+            val art = ImageView(this).apply {
+                setImageURI(albumArt(song.id))
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                if (drawable == null) setImageResource(android.R.drawable.ic_media_play)
+            }
+            row.addView(art, LinearLayout.LayoutParams(dp(48), dp(48)))
+
+            val texts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(11), 0, dp(4), 0)
+                setOnClickListener { playQueue(index) }
+            }
+            texts.addView(TextView(this).apply {
+                text = song.title
+                textSize = 14f
+                maxLines = 1
+                setTextColor(Color.WHITE)
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            texts.addView(TextView(this).apply {
+                text = "${song.artist} • ${duration(song.duration)}"
+                textSize = 11f
+                maxLines = 1
+                setTextColor(MUTED)
+            })
+            row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+
+            // Tombol favorit per lagu: bisa dipakai tanpa harus memutar lagu dahulu.
+            val isFavorite = favorites.contains(song.id)
+            val addFavorite = Button(this).apply {
+                text = if (isFavorite) "♥" else "♡"
+                textSize = 20f
+                minWidth = dp(42)
+                setTextColor(if (isFavorite) PURPLE else Color.WHITE)
+                setOnClickListener { toggleFavorite(song) }
+            }
+            row.addView(addFavorite)
+
+            songList.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
+        }
+    }
+
+    private fun albumArt(id: Long): Uri {
+        val albumId = contentResolver.query(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.Audio.Media.ALBUM_ID),
+            "${MediaStore.Audio.Media._ID}=?", arrayOf(id.toString()), null
+        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else -1L } ?: -1L
+        return Uri.parse("content://media/external/audio/albumart/$albumId")
+    }
+
+    private fun playQueue(selectedIndex: Int) {
+        val c = controller ?: run {
+            connectController()
+            Toast.makeText(this, "Pemutar sedang disiapkan, coba lagi sebentar.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val items = visibleSongs.map { song ->
+            MediaItem.Builder().setUri(song.uri).setMediaMetadata(
+                MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
+                    .setAlbumTitle(song.album).build()
+            ).build()
+        }
+        c.setMediaItems(items, selectedIndex, 0L)
+        c.prepare()
+        c.play()
+        refreshNowPlaying()
+    }
+
+    private fun togglePlay() {
+        controller?.let { if (it.isPlaying) it.pause() else it.play() }
+        refreshNowPlaying()
+    }
+
+    private fun refreshNowPlaying() {
+        val c = controller ?: return
+        val item = c.currentMediaItem
+        if (item == null) {
+            nowTitle.text = "Belum ada lagu diputar"
+            nowArtist.text = "Pilih lagu dari koleksi"
+            nowArt.setImageResource(android.R.drawable.ic_media_play)
+            playButton.text = "▶"
+            favoriteButton.text = "♡"
+            return
+        }
+        nowTitle.text = item.mediaMetadata.title ?: "Muiz Music"
+        nowArtist.text = item.mediaMetadata.artist ?: "Artis tidak diketahui"
+        playButton.text = if (c.isPlaying) "Ⅱ" else "▶"
+        val current = songs.firstOrNull { it.uri == item.localConfiguration?.uri }
+        favoriteButton.text = if (current != null && favorites.contains(current.id)) "♥" else "♡"
+        if (current != null) {
+            nowArt.setImageURI(albumArt(current.id))
+            if (nowArt.drawable == null) nowArt.setImageResource(android.R.drawable.ic_media_play)
+        }
+        repeatMode = c.repeatMode
+        shuffle = c.shuffleModeEnabled
+        updateModeButtons()
+        updateProgress()
+        if (c.isPlaying) ensureAudioEffects()
+    }
+
+    private fun updateProgress() {
+        val c = controller ?: return
+        val duration = c.duration.takeIf { it > 0 } ?: 0L
+        val position = c.currentPosition.coerceAtLeast(0L)
+        if (!userSeeking) progressBar.progress = if (duration > 0) ((position * 1000) / duration).toInt() else 0
+        elapsedText.text = duration(position)
+        totalText.text = duration(duration)
+    }
+
+    private fun toggleFavorite(song: Song) {
+        if (!favorites.add(song.id)) favorites.remove(song.id)
+        saveFavorites()
+        refreshNowPlaying()
+        renderSongs()
+    }
+
+    private fun toggleCurrentFavorite() {
+        val uri = controller?.currentMediaItem?.localConfiguration?.uri ?: return
+        val song = songs.firstOrNull { it.uri == uri } ?: return
+        toggleFavorite(song)
+    }
+
+    private fun saveFavorites() {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putStringSet(KEY_FAVORITES, favorites.map { it.toString() }.toSet())
+            .apply()
+    }
+
+    private fun toggleShuffle() {
+        val c = controller ?: return
+        c.shuffleModeEnabled = !c.shuffleModeEnabled
+        shuffle = c.shuffleModeEnabled
+        updateModeButtons()
+        Toast.makeText(this, if (shuffle) "Shuffle aktif" else "Shuffle nonaktif", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun cycleRepeatMode() {
+        val c = controller ?: return
+        repeatMode = when (c.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ONE
+            Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ALL
+            else -> Player.REPEAT_MODE_OFF
+        }
+        c.repeatMode = repeatMode
+        updateModeButtons()
+        val message = when (repeatMode) {
+            Player.REPEAT_MODE_ONE -> "Ulangi satu lagu aktif"
+            Player.REPEAT_MODE_ALL -> "Ulangi seluruh daftar aktif"
+            else -> "Repeat nonaktif"
+        }
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun updateModeButtons() {
+        if (!::repeatButton.isInitialized) return
+        shuffleButton.text = if (shuffle) "🔀✓" else "🔀"
+        repeatButton.text = when (repeatMode) {
+            Player.REPEAT_MODE_ONE -> "🔂"
+            Player.REPEAT_MODE_ALL -> "↻∞"
+            else -> "↻"
+        }
+    }
+
+    /** Create audio effects using ExoPlayer's real audio session, not session 0. */
+    private fun ensureAudioEffects(): Boolean {
+        val sessionId = MusicService.audioSessionId
+        if (sessionId <= 0) return false
+        if (effectSessionId == sessionId && equalizer != null) return true
+        releaseAudioEffects()
+        return try {
+            equalizer = Equalizer(0, sessionId).apply { enabled = true }
+            bassBoost = BassBoost(0, sessionId).apply { enabled = true }
+            effectSessionId = sessionId
+            true
+        } catch (e: Exception) {
+            releaseAudioEffects()
+            Toast.makeText(this, "Efek audio tidak didukung perangkat ini: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+            false
+        }
+    }
+
+    private fun releaseAudioEffects() {
+        try { equalizer?.release() } catch (_: Exception) {}
+        try { bassBoost?.release() } catch (_: Exception) {}
+        equalizer = null
+        bassBoost = null
+        effectSessionId = 0
+    }
+
+    private fun showEqualizer() {
+        val c = controller
+        if (c?.currentMediaItem == null) {
+            Toast.makeText(this, "Pilih dan putar lagu terlebih dahulu.", Toast.LENGTH_LONG).show()
+            return
+        }
+        // Ensure audio output has created its session ID. A brief retry handles first-play startup.
+        if (!ensureAudioEffects()) {
+            mainHandler.postDelayed({
+                if (!isFinishing && ensureAudioEffects()) showEqualizerDialog()
+                else if (!isFinishing) Toast.makeText(this, "Sesi audio belum siap. Coba buka Equalizer lagi saat lagu berjalan.", Toast.LENGTH_LONG).show()
+            }, 350)
+            return
+        }
+        showEqualizerDialog()
+    }
+
+    private fun showEqualizerDialog() {
+        val eq = equalizer ?: return
+        val bassEffect = bassBoost
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+        }
+        val scroll = ScrollView(this).apply { addView(content) }
+
+        content.addView(TextView(this).apply {
+            text = "BASS BOOST"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+        })
+        val bassLabel = TextView(this).apply { setTextColor(MUTED); textSize = 11f }
+        content.addView(bassLabel)
+        val bassSlider = SeekBar(this).apply {
+            max = 1000
+            progress = try { bassEffect?.roundedStrength?.toInt() ?: 0 } catch (_: Exception) { 0 }
+            bassLabel.text = "Kekuatan bass: ${progress / 10}%"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        try {
+                            bassEffect?.setStrength(progress.toShort())
+                            bassEffect?.enabled = true
+                            bassLabel.text = "Kekuatan bass: ${progress / 10}%"
+                        } catch (_: Exception) {}
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {}
             })
         }
@@ -126,3 +766,10 @@
 
     companion object {
         private const val PREFS = "muiz_music"
+        private const val KEY_FAVORITES = "favorites"
+        private const val BG = 0xFF101014.toInt()
+        private const val CARD = 0xFF1D1D25.toInt()
+        private const val MUTED = 0xFFA0A0AE.toInt()
+        private const val PURPLE = 0xFFBEA0FF.toInt()
+    }
+}
