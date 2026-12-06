@@ -7,8 +7,6 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.media.audiofx.BassBoost
-import android.media.audiofx.Equalizer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -72,9 +70,6 @@ class MainActivity : AppCompatActivity() {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var playerListener: Player.Listener? = null
-    private var equalizer: Equalizer? = null
-    private var bassBoost: BassBoost? = null
-    private var effectSessionId = 0
 
     private var showFavorites = false
     private var playbackMode = PlaybackMode.SHUFFLE_OFF
@@ -124,7 +119,6 @@ class MainActivity : AppCompatActivity() {
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         controller = null
-        releaseAudioEffects()
         super.onStop()
     }
 
@@ -775,7 +769,6 @@ class MainActivity : AppCompatActivity() {
         updateVolumeUi()
         updateProgress()
 
-        if (c.isPlaying) ensureAudioEffects()
     }
 
     private fun updateProgress() {
@@ -962,60 +955,12 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
+
     // =========================================================
     // EQUALIZER DAN BASS BOOST
+    // Efek audio dikelola oleh MusicService.
+    // Pengaturan disimpan otomatis.
     // =========================================================
-
-    /** Create audio effects using ExoPlayer's real audio session, not session 0. */
-    private fun ensureAudioEffects(): Boolean {
-        val sessionId = MusicService.audioSessionId
-
-        if (sessionId <= 0) return false
-
-        if (effectSessionId == sessionId && equalizer != null) {
-            return true
-        }
-
-        releaseAudioEffects()
-
-        return try {
-            equalizer = Equalizer(0, sessionId).apply {
-                enabled = true
-            }
-
-            bassBoost = BassBoost(0, sessionId).apply {
-                enabled = true
-            }
-
-            effectSessionId = sessionId
-            true
-
-        } catch (e: Exception) {
-            releaseAudioEffects()
-
-            Toast.makeText(
-                this,
-                "Efek audio tidak didukung perangkat ini: ${e.localizedMessage}",
-                Toast.LENGTH_LONG
-            ).show()
-
-            false
-        }
-    }
-
-    private fun releaseAudioEffects() {
-        try {
-            equalizer?.release()
-        } catch (_: Exception) {}
-
-        try {
-            bassBoost?.release()
-        } catch (_: Exception) {}
-
-        equalizer = null
-        bassBoost = null
-        effectSessionId = 0
-    }
 
     private fun showEqualizer() {
         val c = controller
@@ -1029,18 +974,27 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        if (!ensureAudioEffects()) {
+        val service = MusicService.instance
+
+        if (service == null || !service.ensureAudioEffects()) {
             mainHandler.postDelayed({
-                if (!isFinishing && ensureAudioEffects()) {
+                if (isFinishing) return@postDelayed
+
+                val retryService = MusicService.instance
+
+                if (
+                    retryService != null &&
+                    retryService.ensureAudioEffects()
+                ) {
                     showEqualizerDialog()
-                } else if (!isFinishing) {
+                } else {
                     Toast.makeText(
                         this,
-                        "Sesi audio belum siap. Coba buka Equalizer lagi saat lagu berjalan.",
+                        "Sesi audio belum siap. Coba lagi saat lagu berjalan.",
                         Toast.LENGTH_LONG
                     ).show()
                 }
-            }, 350)
+            }, 500)
 
             return
         }
@@ -1049,8 +1003,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showEqualizerDialog() {
-        val eq = equalizer ?: return
-        val bassEffect = bassBoost
+        val service = MusicService.instance ?: return
+
+        if (!service.ensureAudioEffects()) return
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1077,33 +1032,29 @@ class MainActivity : AppCompatActivity() {
 
         val bassSlider = SeekBar(this).apply {
             max = 1000
-
-            progress = try {
-                bassEffect?.roundedStrength?.toInt() ?: 0
-            } catch (_: Exception) {
-                0
-            }
+            progress = service.getBassStrength()
 
             bassLabel.text = "Kekuatan bass: ${progress / 10}%"
 
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(
-                    seekBar: SeekBar?,
-                    progress: Int,
-                    fromUser: Boolean
-                ) {
-                    if (fromUser) {
-                        try {
-                            bassEffect?.setStrength(progress.toShort())
-                            bassEffect?.enabled = true
-                            bassLabel.text = "Kekuatan bass: ${progress / 10}%"
-                        } catch (_: Exception) {}
+            setOnSeekBarChangeListener(
+                object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(
+                        seekBar: SeekBar?,
+                        progress: Int,
+                        fromUser: Boolean
+                    ) {
+                        if (fromUser) {
+                            service.setBassStrength(progress)
+                            bassLabel.text =
+                                "Kekuatan bass: ${progress / 10}%"
+                        }
                     }
-                }
 
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                }
+            )
         }
 
         content.addView(bassSlider)
@@ -1116,25 +1067,17 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(12), 0, dp(3))
         })
 
-        val range = eq.bandLevelRange
-        val bandCount = eq.numberOfBands.toInt()
+        val range = service.getEqualizerBandRange()
+        val bandCount = service.getEqualizerBandCount()
 
         for (bandIndex in 0 until bandCount) {
-            val band = bandIndex.toShort()
+            val frequency = service.getEqualizerFrequency(bandIndex)
 
-            val frequency = try {
-                eq.getCenterFreq(band) / 1000
-            } catch (_: Exception) {
-                0
-            }
-
-            val label = TextView(this).apply {
+            content.addView(TextView(this).apply {
                 text = "$frequency Hz"
                 textSize = 11f
                 setTextColor(MUTED)
-            }
-
-            content.addView(label)
+            })
 
             val minLevel = range[0].toInt()
             val maxLevel = range[1].toInt()
@@ -1142,33 +1085,30 @@ class MainActivity : AppCompatActivity() {
             val slider = SeekBar(this).apply {
                 max = (maxLevel - minLevel).coerceAtLeast(1)
 
-                progress = try {
-                    (eq.getBandLevel(band).toInt() - minLevel)
-                        .coerceIn(0, max)
-                } catch (_: Exception) {
-                    max / 2
-                }
+                progress = (
+                    service.getEqualizerBandLevel(bandIndex) - minLevel
+                ).coerceIn(0, max)
 
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(
-                        seekBar: SeekBar?,
-                        progress: Int,
-                        fromUser: Boolean
-                    ) {
-                        if (fromUser) {
-                            try {
-                                eq.setBandLevel(
-                                    band,
-                                    (progress + minLevel).toShort()
+                setOnSeekBarChangeListener(
+                    object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(
+                            seekBar: SeekBar?,
+                            progress: Int,
+                            fromUser: Boolean
+                        ) {
+                            if (fromUser) {
+                                service.setEqualizerBandLevel(
+                                    bandIndex,
+                                    progress + minLevel
                                 )
-                                eq.enabled = true
-                            } catch (_: Exception) {}
+                            }
                         }
-                    }
 
-                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-                })
+                        override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+
+                        override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                    }
+                )
             }
 
             content.addView(slider)
@@ -1183,13 +1123,7 @@ class MainActivity : AppCompatActivity() {
             .apply {
                 getButton(android.app.AlertDialog.BUTTON_NEUTRAL)
                     .setOnClickListener {
-                        try {
-                            eq.enabled = false
-                        } catch (_: Exception) {}
-
-                        try {
-                            bassEffect?.enabled = false
-                        } catch (_: Exception) {}
+                        service.disableAudioEffects()
 
                         Toast.makeText(
                             this@MainActivity,
