@@ -3,6 +3,7 @@ package com.muiz.music
 
 import android.Manifest
 import android.content.ComponentName
+import android.content.Intent
 import android.app.Dialog
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -95,6 +96,9 @@ class MainActivity : AppCompatActivity() {
     private var userSeeking = false
     private var userChangingVolume = false
     private var previousVolume = 1f
+    private var pendingExternalUri: Uri? = null
+    private var pendingExternalTitle: String = ""
+    private var pendingExternalArtist: String = ""
 
     private val requestCode = 501
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -108,6 +112,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingExternalUri = intent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) }
+        pendingExternalTitle = intent.getStringExtra(EXTRA_MEDIA_TITLE).orEmpty()
+        pendingExternalArtist = intent.getStringExtra(EXTRA_MEDIA_ARTIST).orEmpty()
         window.statusBarColor = BG
         window.navigationBarColor = BG
 
@@ -183,10 +190,40 @@ class MainActivity : AppCompatActivity() {
                 syncPlaybackModeFromPlayer()
                 refreshNowPlaying()
                 updateVolumeUi()
+                playPendingExternalMedia()
             } catch (e: Exception) {
                 status.text = "Gagal menghubungkan pemutar: ${e.cause?.message ?: e.message}"
             }
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingExternalUri = intent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) }
+        pendingExternalTitle = intent.getStringExtra(EXTRA_MEDIA_TITLE).orEmpty()
+        pendingExternalArtist = intent.getStringExtra(EXTRA_MEDIA_ARTIST).orEmpty()
+        playPendingExternalMedia()
+    }
+
+    private fun playPendingExternalMedia() {
+        val uri = pendingExternalUri ?: return
+        val c = controller ?: return
+        val item = MediaItem.Builder()
+            .setUri(uri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(pendingExternalTitle.ifBlank { "Musik" })
+                    .setArtist(pendingExternalArtist.ifBlank { "Artis tidak diketahui" })
+                    .build()
+            )
+            .build()
+        pendingExternalUri = null
+        c.setMediaItem(item)
+        c.prepare()
+        c.play()
+        refreshNowPlaying()
+        mainHandler.postDelayed({ showFullNowPlaying() }, 350)
     }
 
     private fun buildUi() {
@@ -218,6 +255,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         header.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
+        val libraryButton = Button(this).apply {
+            text = "▣ VIDEO / FOLDER"
+            textSize = 10f
+            setPadding(dp(5), 0, dp(5), 0)
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, MediaLibraryActivity::class.java))
+            }
+        }
+        header.addView(libraryButton)
         header.addView(favTab)
         root.addView(header)
 
@@ -1577,6 +1623,9 @@ class MainActivity : AppCompatActivity() {
         (value * resources.displayMetrics.density).toInt()
 
     companion object {
+        const val EXTRA_MEDIA_URI = "external_media_uri"
+        const val EXTRA_MEDIA_TITLE = "external_media_title"
+        const val EXTRA_MEDIA_ARTIST = "external_media_artist"
         private const val PREFS = "muiz_music"
         private const val KEY_FAVORITES = "favorites"
 
