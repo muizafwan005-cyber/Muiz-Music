@@ -1,9 +1,9 @@
 package com.muiz.music
 
 import androidx.media3.common.AudioAttributes
-import androidx.media3.common.AudioListener
 import androidx.media3.common.C
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
@@ -22,8 +22,11 @@ class MusicService : MediaSessionService() {
                     .build(),
                 true
             )
-            addAudioListener(object : AudioListener {
-                override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            addAnalyticsListener(object : AnalyticsListener {
+                override fun onAudioSessionIdChanged(
+                    eventTime: AnalyticsListener.EventTime,
+                    audioSessionId: Int
+                ) {
                     MusicService.audioSessionId = audioSessionId
                 }
             })
