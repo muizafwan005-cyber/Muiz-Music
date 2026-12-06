@@ -9,6 +9,8 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.Gravity
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
@@ -30,6 +32,9 @@ class VideoPlayerActivity : AppCompatActivity() {
     private lateinit var minimizeButton: Button
     private var orientationLock = LOCK_AUTO
     private var playerReleased = false
+    private lateinit var speedIndicator: TextView
+    private lateinit var seekIndicator: TextView
+    private var speedBoostActive = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,6 +65,52 @@ class VideoPlayerActivity : AppCompatActivity() {
             setBackgroundColor(Color.BLACK)
         }
         root.addView(playerView, FrameLayout.LayoutParams(-1, -1))
+
+        // Zona kiri/kanan untuk double-tap seek dan tekan-tahan untuk 2x.
+        // Bagian tengah sengaja dibiarkan kosong agar kontrol PlayerView tetap mudah disentuh.
+        val leftGestureZone = createGestureZone(isForward = false)
+        val rightGestureZone = createGestureZone(isForward = true)
+        root.addView(leftGestureZone, FrameLayout.LayoutParams(
+            (resources.displayMetrics.widthPixels * 0.32f).toInt(),
+            -1,
+            Gravity.START or Gravity.CENTER_VERTICAL
+        ))
+        root.addView(rightGestureZone, FrameLayout.LayoutParams(
+            (resources.displayMetrics.widthPixels * 0.32f).toInt(),
+            -1,
+            Gravity.END or Gravity.CENTER_VERTICAL
+        ))
+
+        seekIndicator = TextView(this).apply {
+            textSize = 17f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xCC17121F.toInt())
+                cornerRadius = dp(24).toFloat()
+            }
+            visibility = View.GONE
+        }
+        root.addView(seekIndicator, FrameLayout.LayoutParams(
+            -2, -2, Gravity.CENTER
+        ))
+
+        speedIndicator = TextView(this).apply {
+            text = "2.0x"
+            textSize = 22f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(22), dp(14), dp(22), dp(14))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xDD17121F.toInt())
+                cornerRadius = dp(18).toFloat()
+            }
+            visibility = View.GONE
+        }
+        root.addView(speedIndicator, FrameLayout.LayoutParams(
+            -2, -2, Gravity.CENTER
+        ))
 
         toolbar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -148,6 +199,71 @@ class VideoPlayerActivity : AppCompatActivity() {
         updatePictureInPictureParams()
     }
 
+    private fun createGestureZone(isForward: Boolean): View {
+        val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                seekByTenSeconds(isForward)
+                return true
+            }
+
+            override fun onLongPress(e: MotionEvent) {
+                val exo = player ?: return
+                if (!exo.isPlaying && exo.playbackState == Player.STATE_IDLE) return
+                speedBoostActive = true
+                exo.setPlaybackSpeed(2.0f)
+                speedIndicator.visibility = View.VISIBLE
+                seekIndicator.visibility = View.GONE
+            }
+
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                // Satu ketukan di sisi kiri/kanan langsung melompat 10 detik.
+                seekByTenSeconds(isForward)
+                return true
+            }
+        })
+
+        return View(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            isClickable = true
+            setOnTouchListener { _, event ->
+                detector.onTouchEvent(event)
+                if (event.actionMasked == MotionEvent.ACTION_UP ||
+                    event.actionMasked == MotionEvent.ACTION_CANCEL
+                ) {
+                    restoreNormalSpeed()
+                }
+                true
+            }
+        }
+    }
+
+    private fun seekByTenSeconds(forward: Boolean) {
+        val exo = player ?: return
+        val target = if (forward) {
+            exo.currentPosition + SEEK_INTERVAL_MS
+        } else {
+            (exo.currentPosition - SEEK_INTERVAL_MS).coerceAtLeast(0L)
+        }
+        exo.seekTo(target)
+        seekIndicator.text = if (forward) "+10 detik  »" else "«  -10 detik"
+        seekIndicator.visibility = View.VISIBLE
+        seekIndicator.removeCallbacks(hideSeekFeedback)
+        seekIndicator.postDelayed(hideSeekFeedback, 650L)
+    }
+
+    private val hideSeekFeedback = Runnable {
+        if (::seekIndicator.isInitialized) seekIndicator.visibility = View.GONE
+    }
+
+    private fun restoreNormalSpeed() {
+        if (!speedBoostActive) return
+        speedBoostActive = false
+        player?.setPlaybackSpeed(1.0f)
+        if (::speedIndicator.isInitialized) speedIndicator.visibility = View.GONE
+    }
+
     private fun setOrientationLock(mode: Int, updateRequestedOrientation: Boolean = true) {
         orientationLock = mode
         if (updateRequestedOrientation) {
@@ -229,6 +345,7 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     private fun releasePlayer() {
         if (playerReleased) return
+        restoreNormalSpeed()
         playerReleased = true
         if (::playerView.isInitialized) playerView.player = null
         player?.release()
@@ -244,5 +361,6 @@ class VideoPlayerActivity : AppCompatActivity() {
         private const val LOCK_AUTO = 0
         private const val LOCK_PORTRAIT = 1
         private const val LOCK_LANDSCAPE = 2
+        private const val SEEK_INTERVAL_MS = 10_000L
     }
 }
