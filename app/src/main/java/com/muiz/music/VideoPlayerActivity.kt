@@ -270,8 +270,7 @@ class VideoPlayerActivity : AppCompatActivity() {
             }
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                // Satu ketukan di sisi kiri/kanan langsung melompat 10 detik.
-                seekByTenSeconds(isForward)
+                // Satu ketukan tidak melakukan seek; lompatan hanya dengan double-tap.
                 return true
             }
         })
