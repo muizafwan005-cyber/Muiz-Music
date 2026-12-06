@@ -3,10 +3,12 @@ package com.muiz.music
 
 import android.Manifest
 import android.content.ComponentName
+import android.app.Dialog
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -66,6 +68,22 @@ class MainActivity : AppCompatActivity() {
     private lateinit var volumeSlider: SeekBar
     private lateinit var volumeText: TextView
     private lateinit var muteButton: Button
+
+    // Kontrol khusus halaman Now Playing layar penuh.
+    private var nowPlayingDialog: Dialog? = null
+    private var fullTitle: TextView? = null
+    private var fullArtist: TextView? = null
+    private var fullArt: ImageView? = null
+    private var fullPlayButton: Button? = null
+    private var fullFavoriteButton: Button? = null
+    private var fullModeButton: Button? = null
+    private var fullSeek: SeekBar? = null
+    private var fullElapsed: TextView? = null
+    private var fullTotal: TextView? = null
+    private var fullVolumeSlider: SeekBar? = null
+    private var fullVolumeLabel: TextView? = null
+    private var fullMuteButton: Button? = null
+    private var fullUserSeeking = false
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -425,19 +443,9 @@ class MainActivity : AppCompatActivity() {
 
         now.addView(controls)
 
-        root.addView(
-            now,
-            LinearLayout.LayoutParams(-1, -2).apply {
-                topMargin = dp(10)
-            }
-        )
-
-        val effects = Button(this).apply {
-            text = "EQUALIZER  •  BASS BOOST"
-            setOnClickListener { showEqualizer() }
-        }
-
-        root.addView(effects)
+        // Kontrol pemutaran dipusatkan di halaman Now Playing layar penuh.
+        // Komponen mini di atas tetap dibuat untuk menjaga sinkronisasi state lama,
+        // tetapi tidak ditampilkan pada halaman daftar lagu.
         setContentView(root)
 
         updateModeButton()
@@ -654,6 +662,8 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(MUTED)
             })
 
+            texts.setOnClickListener { playQueue(index) }
+            row.setOnClickListener { playQueue(index) }
             row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
 
             val isFavorite = favorites.contains(song.id)
@@ -720,6 +730,7 @@ class MainActivity : AppCompatActivity() {
         c.play()
 
         refreshNowPlaying()
+        showFullNowPlaying()
     }
 
     private fun togglePlay() {
@@ -768,7 +779,7 @@ class MainActivity : AppCompatActivity() {
         syncPlaybackModeFromPlayer()
         updateVolumeUi()
         updateProgress()
-
+        updateFullNowPlaying()
     }
 
     private fun updateProgress() {
@@ -788,6 +799,19 @@ class MainActivity : AppCompatActivity() {
 
         elapsedText.text = duration(position)
         totalText.text = duration(duration)
+
+        fullElapsed?.text = duration(position)
+        fullTotal?.text = duration(duration)
+
+        fullSeek?.let { seek ->
+            if (!fullUserSeeking) {
+                seek.progress = if (duration > 0) {
+                    ((position * 1000) / duration).toInt()
+                } else {
+                    0
+                }
+            }
+        }
     }
 
     // =========================================================
@@ -826,6 +850,12 @@ class MainActivity : AppCompatActivity() {
         if (::muteButton.isInitialized) {
             muteButton.text = if (currentVolume <= 0f) "🔇" else "🔊"
         }
+
+        fullVolumeSlider?.let { slider ->
+            if (!slider.isPressed) slider.progress = percent
+        }
+        fullVolumeLabel?.text = "VOLUME  $percent%"
+        fullMuteButton?.text = if (currentVolume <= 0f) "🔇" else "🔊"
     }
 
     private fun toggleMute() {
@@ -921,12 +951,15 @@ class MainActivity : AppCompatActivity() {
     private fun updateModeButton() {
         if (!::shuffleButton.isInitialized) return
 
-        shuffleButton.text = when (playbackMode) {
-            PlaybackMode.SHUFFLE_OFF -> "🔀 OFF"
-            PlaybackMode.SHUFFLE_ON -> "🔀 ON"
-            PlaybackMode.REPEAT_ONE -> "🔂 1"
-            PlaybackMode.REPEAT_ALL -> "🔁 ALL"
+        val label = when (playbackMode) {
+            PlaybackMode.SHUFFLE_OFF -> "🔀  SHUFFLE OFF"
+            PlaybackMode.SHUFFLE_ON -> "🔀  SHUFFLE ON"
+            PlaybackMode.REPEAT_ONE -> "🔂  REPEAT ONE"
+            PlaybackMode.REPEAT_ALL -> "🔁  REPEAT ALL"
         }
+
+        shuffleButton.text = label
+        fullModeButton?.text = label
     }
 
     private fun toggleFavorite(song: Song) {
@@ -1135,7 +1168,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================
-    // FULL NOW PLAYING
+    // FULL SCREEN NOW PLAYING
     // =========================================================
 
     private fun showFullNowPlaying() {
@@ -1151,46 +1184,141 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val panel = LinearLayout(this).apply {
+        if (nowPlayingDialog?.isShowing == true) {
+            updateFullNowPlaying()
+            return
+        }
+
+        val dialog = Dialog(this)
+        nowPlayingDialog = dialog
+
+        val screen = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(22), dp(12), dp(22), dp(8))
+            setPadding(dp(22), dp(12), dp(22), dp(18))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(
+                    0xFF24183D.toInt(),
+                    0xFF11121D.toInt(),
+                    BG
+                )
+            )
+        }
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(screen)
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(16))
+        }
+
+        val listButton = Button(this).apply {
+            text = "☰"
+            textSize = 21f
+            setTextColor(Color.WHITE)
+            background = rounded(0xFF33264D.toInt(), dp(14))
+            setOnClickListener {
+                dialog.dismiss()
+            }
+        }
+
+        header.addView(listButton, LinearLayout.LayoutParams(dp(52), dp(46)))
+
+        val headerTitle = TextView(this).apply {
+            text = "NOW PLAYING"
+            textSize = 13f
+            letterSpacing = 0.18f
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(0xFFD8C8FF.toInt())
+        }
+
+        header.addView(headerTitle, LinearLayout.LayoutParams(0, -2, 1f))
+
+        val headerSpacer = TextView(this).apply { text = " " }
+        header.addView(headerSpacer, LinearLayout.LayoutParams(dp(52), dp(46)))
+        screen.addView(header)
+
+        val artFrame = FrameLayout(this).apply {
+            background = rounded(0xFF29213A.toInt(), dp(26))
+            clipToOutline = true
+            elevation = dp(12).toFloat()
         }
 
         val art = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             setImageResource(android.R.drawable.ic_media_play)
-
-            val current = songs.firstOrNull {
-                it.uri == item.localConfiguration?.uri
-            }
-
-            if (current != null) {
-                setImageURI(albumArt(current.id))
-            }
         }
 
-        panel.addView(art, LinearLayout.LayoutParams(dp(250), dp(250)))
+        artFrame.addView(
+            art,
+            FrameLayout.LayoutParams(-1, -1)
+        )
 
-        panel.addView(TextView(this).apply {
+        val artSize = minOf(
+            resources.displayMetrics.widthPixels - dp(72),
+            dp(330)
+        )
+
+        screen.addView(
+            artFrame,
+            LinearLayout.LayoutParams(artSize, artSize).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(25)
+            }
+        )
+        fullArt = art
+
+        val title = TextView(this).apply {
             text = item.mediaMetadata.title ?: "Muiz Music"
-            textSize = 20f
+            textSize = 23f
             gravity = Gravity.CENTER
+            maxLines = 2
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
-            setPadding(0, dp(18), 0, dp(3))
-        })
+        }
+        fullTitle = title
+        screen.addView(title)
 
-        panel.addView(TextView(this).apply {
+        val artist = TextView(this).apply {
             text = item.mediaMetadata.artist ?: "Artis tidak diketahui"
             textSize = 14f
             gravity = Gravity.CENTER
-            setTextColor(MUTED)
-        })
+            setTextColor(0xFFB8B0C9.toInt())
+            setPadding(0, dp(6), 0, dp(18))
+        }
+        fullArtist = artist
+        screen.addView(artist)
+
+        val timeRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val elapsed = TextView(this).apply {
+            text = "0:00"
+            textSize = 11f
+            setTextColor(0xFFB8B0C9.toInt())
+        }
+        fullElapsed = elapsed
+
+        val total = TextView(this).apply {
+            text = "0:00"
+            textSize = 11f
+            gravity = Gravity.END
+            setTextColor(0xFFB8B0C9.toInt())
+        }
+        fullTotal = total
+
+        timeRow.addView(elapsed)
+        timeRow.addView(total, LinearLayout.LayoutParams(0, -2, 1f))
+        screen.addView(timeRow)
 
         val seek = SeekBar(this).apply {
             max = 1000
-
             progress = if (c.duration > 0) {
                 (c.currentPosition * 1000 / c.duration).toInt()
             } else {
@@ -1198,12 +1326,15 @@ class MainActivity : AppCompatActivity() {
             }
 
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                    fullUserSeeking = true
+                }
 
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
                     if (c.duration > 0) {
                         c.seekTo(c.duration * (progress / 1000L))
                     }
+                    fullUserSeeking = false
                 }
 
                 override fun onProgressChanged(
@@ -1213,33 +1344,131 @@ class MainActivity : AppCompatActivity() {
                 ) {}
             })
         }
-
-        panel.addView(
+        fullSeek = seek
+        screen.addView(
             seek,
-            LinearLayout.LayoutParams(-1, -2).apply {
-                topMargin = dp(18)
+            LinearLayout.LayoutParams(-1, dp(38))
+        )
+
+        val modeButton = Button(this).apply {
+            textSize = 11f
+            setTextColor(0xFFE4D8FF.toInt())
+            background = rounded(0xFF33264D.toInt(), dp(18))
+            setPadding(dp(14), 0, dp(14), 0)
+            setOnClickListener { cyclePlaybackMode() }
+        }
+        fullModeButton = modeButton
+        screen.addView(
+            modeButton,
+            LinearLayout.LayoutParams(-2, dp(42)).apply {
+                gravity = Gravity.CENTER
+                topMargin = dp(8)
+                bottomMargin = dp(12)
             }
         )
 
-        // Volume pada tampilan Now Playing.
-        val fullVolumeLabel = TextView(this).apply {
-            text = "Volume ${(c.volume * 100).toInt()}%"
-            textSize = 12f
-            setTextColor(MUTED)
-            gravity = Gravity.START
+        val controls = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            orientation = LinearLayout.HORIZONTAL
         }
 
-        panel.addView(
-            fullVolumeLabel,
-            LinearLayout.LayoutParams(-1, -2).apply {
-                topMargin = dp(12)
+        val previous = control("⏮") {
+            c.seekToPreviousMediaItem()
+        }
+        val play = control(if (c.isPlaying) "Ⅱ" else "▶") {
+            if (c.isPlaying) c.pause() else c.play()
+            updateFullNowPlaying()
+        }.apply {
+            textSize = 25f
+            setTextColor(Color.WHITE)
+            background = rounded(0xFF8054D8.toInt(), dp(30))
+        }
+        val next = control("⏭") {
+            c.seekToNextMediaItem()
+        }
+        val favorite = control("♡") {
+            toggleCurrentFavorite()
+            updateFullNowPlaying()
+        }.apply {
+            textSize = 22f
+        }
+
+        fullPlayButton = play
+        fullFavoriteButton = favorite
+
+        listOf(previous, play, next, favorite).forEachIndexed { index, button ->
+            val size = if (index == 1) dp(66) else dp(52)
+            controls.addView(
+                button,
+                LinearLayout.LayoutParams(size, size).apply {
+                    leftMargin = dp(5)
+                    rightMargin = dp(5)
+                }
+            )
+        }
+        screen.addView(
+            controls,
+            LinearLayout.LayoutParams(-1, dp(72)).apply {
+                bottomMargin = dp(15)
             }
         )
 
-        val fullVolumeSlider = SeekBar(this).apply {
+        val effectsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+
+        val equalizerButton = Button(this).apply {
+            text = "♫  EQUALIZER"
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            background = rounded(0xFF30283F.toInt(), dp(15))
+            setOnClickListener { showEqualizer() }
+        }
+
+        val bassButton = Button(this).apply {
+            text = "〰  BASS BOOST"
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            background = rounded(0xFF30283F.toInt(), dp(15))
+            setOnClickListener { showEqualizer() }
+        }
+
+        effectsRow.addView(
+            equalizerButton,
+            LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                rightMargin = dp(5)
+            }
+        )
+        effectsRow.addView(
+            bassButton,
+            LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                leftMargin = dp(5)
+            }
+        )
+        screen.addView(effectsRow)
+
+        val volumeLabel = TextView(this).apply {
+            text = "VOLUME  ${(c.volume * 100).toInt()}%"
+            textSize = 11f
+            setTextColor(0xFFB8B0C9.toInt())
+            setPadding(0, dp(15), 0, 0)
+        }
+        fullVolumeLabel = volumeLabel
+        screen.addView(volumeLabel)
+
+        val volumeRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val mute = control(if (c.volume <= 0f) "🔇" else "🔊") {
+            toggleMute()
+        }
+        fullMuteButton = mute
+
+        val volumeSlider = SeekBar(this).apply {
             max = 100
             progress = (c.volume * 100).toInt()
-
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
 
@@ -1250,52 +1479,83 @@ class MainActivity : AppCompatActivity() {
                     progress: Int,
                     fromUser: Boolean
                 ) {
-                    if (fromUser) {
-                        setPlayerVolume(progress)
-                        fullVolumeLabel.text = "Volume $progress%"
-                    }
+                    if (fromUser) setPlayerVolume(progress)
                 }
             })
         }
+        fullVolumeSlider = volumeSlider
 
-        panel.addView(fullVolumeSlider)
+        volumeRow.addView(
+            volumeSlider,
+            LinearLayout.LayoutParams(0, dp(42), 1f)
+        )
+        volumeRow.addView(mute)
+        screen.addView(volumeRow)
 
-        val fullMute = Button(this).apply {
-            text = if (c.volume <= 0f) "🔇 Mute" else "🔊 Mute"
-            setOnClickListener {
-                toggleMute()
-
-                fullVolumeSlider.progress = (c.volume * 100).toInt()
-                text = if (c.volume <= 0f) "🔇 Mute" else "🔊 Mute"
-                fullVolumeLabel.text = "Volume ${(c.volume * 100).toInt()}%"
+        dialog.setContentView(scroll)
+        dialog.setOnDismissListener {
+            if (nowPlayingDialog === dialog) {
+                nowPlayingDialog = null
+                fullTitle = null
+                fullArtist = null
+                fullArt = null
+                fullPlayButton = null
+                fullFavoriteButton = null
+                fullModeButton = null
+                fullSeek = null
+                fullElapsed = null
+                fullTotal = null
+                fullVolumeSlider = null
+                fullVolumeLabel = null
+                fullMuteButton = null
+                fullUserSeeking = false
             }
         }
 
-        panel.addView(fullMute)
-
-        val buttons = LinearLayout(this).apply {
-            gravity = Gravity.CENTER
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(BG))
+            setLayout(
+                android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                android.view.WindowManager.LayoutParams.MATCH_PARENT
+            )
+            setDimAmount(0.96f)
         }
 
-        buttons.addView(control("⏮") {
-            c.seekToPreviousMediaItem()
-        })
+        updateModeButton()
+        updateFullNowPlaying()
+        updateProgress()
+        updateVolumeUi()
+    }
 
-        buttons.addView(control(if (c.isPlaying) "Ⅱ" else "▶") {
-            if (c.isPlaying) c.pause() else c.play()
-        })
+    private fun updateFullNowPlaying() {
+        val c = controller ?: return
+        val item = c.currentMediaItem ?: return
 
-        buttons.addView(control("⏭") {
-            c.seekToNextMediaItem()
-        })
+        fullTitle?.text = item.mediaMetadata.title ?: "Muiz Music"
+        fullArtist?.text = item.mediaMetadata.artist ?: "Artis tidak diketahui"
+        fullPlayButton?.text = if (c.isPlaying) "Ⅱ" else "▶"
 
-        panel.addView(buttons)
+        val current = songs.firstOrNull {
+            it.uri == item.localConfiguration?.uri
+        }
 
-        android.app.AlertDialog.Builder(this)
-            .setTitle("NOW PLAYING")
-            .setView(panel)
-            .setPositiveButton("Tutup", null)
-            .show()
+        fullFavoriteButton?.let { button ->
+            val isFavorite = current != null && favorites.contains(current.id)
+            button.text = if (isFavorite) "♥" else "♡"
+            button.setTextColor(if (isFavorite) PURPLE else Color.WHITE)
+        }
+
+        if (current != null) {
+            fullArt?.setImageURI(albumArt(current.id))
+            if (fullArt?.drawable == null) {
+                fullArt?.setImageResource(android.R.drawable.ic_media_play)
+            }
+        }
+
+        updateModeButton()
+        updateProgress()
+        updateVolumeUi()
     }
 
     private fun duration(ms: Long): String {
