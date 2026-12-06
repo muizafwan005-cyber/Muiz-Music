@@ -17,8 +17,9 @@
         <activity
             android:name=".VideoPlayerActivity"
             android:exported="false"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:screenOrientation="unspecified" />
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:screenOrientation="fullSensor"
+            android:supportsPictureInPicture="true" />
         <activity
             android:name=".MediaLibraryActivity"
             android:exported="false" />
