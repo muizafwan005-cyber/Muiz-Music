@@ -7,6 +7,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Rational
 import android.view.Gravity
 import android.view.GestureDetector
@@ -35,6 +37,9 @@ class VideoPlayerActivity : AppCompatActivity() {
     private lateinit var speedIndicator: TextView
     private lateinit var seekIndicator: TextView
     private var speedBoostActive = false
+    private val controlsHandler = Handler(Looper.getMainLooper())
+    private val hideControlsRunnable = Runnable { hideOverlayControls() }
+    private val CONTROLS_AUTO_HIDE_MS = 3_000L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -187,6 +192,15 @@ class VideoPlayerActivity : AppCompatActivity() {
         exo.prepare()
         exo.playWhenReady = true
         exo.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) {
+                    scheduleControlsAutoHide()
+                } else {
+                    controlsHandler.removeCallbacks(hideControlsRunnable)
+                    showOverlayControls(scheduleHide = false)
+                }
+            }
+
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 Toast.makeText(
                     this@VideoPlayerActivity,
@@ -197,6 +211,44 @@ class VideoPlayerActivity : AppCompatActivity() {
         })
 
         updatePictureInPictureParams()
+    }
+
+    /**
+     * Setiap sentuhan menampilkan kembali tombol. Timer baru berjalan setelah
+     * jari dilepas agar tombol tidak menghilang ketika pengguna masih menekan layar.
+     */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (::toolbar.isInitialized && !isInPictureInPictureMode) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> showOverlayControls(scheduleHide = false)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> scheduleControlsAutoHide()
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    private fun showOverlayControls(scheduleHide: Boolean = true) {
+        if (!::toolbar.isInitialized || isInPictureInPictureMode) return
+        toolbar.visibility = View.VISIBLE
+        closeButton.visibility = View.VISIBLE
+        controlsHandler.removeCallbacks(hideControlsRunnable)
+        if (scheduleHide) scheduleControlsAutoHide()
+    }
+
+    private fun hideOverlayControls() {
+        if (!::toolbar.isInitialized || isInPictureInPictureMode) return
+        // Jangan sembunyikan tombol saat video sedang dijeda atau belum mulai.
+        if (player?.isPlaying == true) {
+            toolbar.visibility = View.GONE
+            closeButton.visibility = View.GONE
+        }
+    }
+
+    private fun scheduleControlsAutoHide() {
+        controlsHandler.removeCallbacks(hideControlsRunnable)
+        if (player?.isPlaying == true && !isInPictureInPictureMode) {
+            controlsHandler.postDelayed(hideControlsRunnable, CONTROLS_AUTO_HIDE_MS)
+        }
     }
 
     private fun createGestureZone(isForward: Boolean): View {
@@ -323,8 +375,10 @@ class VideoPlayerActivity : AppCompatActivity() {
         newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        controlsHandler.removeCallbacks(hideControlsRunnable)
         if (::toolbar.isInitialized) toolbar.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
         if (::closeButton.isInitialized) closeButton.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
+        if (!isInPictureInPictureMode && player?.isPlaying == true) scheduleControlsAutoHide()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -333,6 +387,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        controlsHandler.removeCallbacks(hideControlsRunnable)
         super.onStop()
         // Jangan release ExoPlayer ketika Activity sedang berada di jendela Picture-in-Picture.
         if (!isInPictureInPictureMode) releasePlayer()
@@ -345,6 +400,7 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     private fun releasePlayer() {
         if (playerReleased) return
+        controlsHandler.removeCallbacks(hideControlsRunnable)
         restoreNormalSpeed()
         playerReleased = true
         if (::playerView.isInitialized) playerView.player = null
