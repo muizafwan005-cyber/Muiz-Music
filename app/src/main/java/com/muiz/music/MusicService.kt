@@ -42,17 +42,17 @@ class MusicService : MediaSessionService() {
                     eventTime: AnalyticsListener.EventTime,
                     audioSessionId: Int
                 ) {
-                    this@MusicService.audioSessionId = audioSessionId
+                    MusicService.audioSessionId = audioSessionId
                     ensureAudioEffects(audioSessionId)
                 }
             })
         }
 
         player = exoPlayer
-        audioSessionId = exoPlayer.audioSessionId
+        MusicService.audioSessionId = exoPlayer.audioSessionId
 
-        if (audioSessionId > 0) {
-            ensureAudioEffects(audioSessionId)
+        if (MusicService.audioSessionId > 0) {
+            ensureAudioEffects(MusicService.audioSessionId)
         }
 
         mediaSession = MediaSession.Builder(this, exoPlayer).build()
@@ -62,12 +62,10 @@ class MusicService : MediaSessionService() {
         controllerInfo: MediaSession.ControllerInfo
     ): MediaSession? = mediaSession
 
-    /**
-     * Membuat efek audio berdasarkan audio session ExoPlayer.
-     * Pengaturan yang tersimpan akan diterapkan kembali.
-     */
     @Synchronized
-    fun ensureAudioEffects(sessionId: Int = audioSessionId): Boolean {
+    fun ensureAudioEffects(
+        sessionId: Int = MusicService.audioSessionId
+    ): Boolean {
         if (sessionId <= 0) return false
 
         if (
@@ -81,17 +79,13 @@ class MusicService : MediaSessionService() {
         releaseAudioEffects()
 
         return try {
-            val newEqualizer = Equalizer(0, sessionId)
-            val newBassBoost = BassBoost(0, sessionId)
-
-            equalizer = newEqualizer
-            bassBoost = newBassBoost
+            equalizer = Equalizer(0, sessionId)
+            bassBoost = BassBoost(0, sessionId)
             effectSessionId = sessionId
 
             restoreAudioSettings()
-
             true
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             releaseAudioEffects()
             false
         }
@@ -107,7 +101,10 @@ class MusicService : MediaSessionService() {
                 .coerceIn(0, 1000)
 
             bass.setStrength(savedBass.toShort())
-            bass.enabled = preferences.getBoolean(KEY_BASS_ENABLED, true)
+            bass.enabled = preferences.getBoolean(
+                KEY_BASS_ENABLED,
+                true
+            )
         } catch (_: Exception) {
         }
 
@@ -129,7 +126,10 @@ class MusicService : MediaSessionService() {
                 eq.setBandLevel(i.toShort(), safeLevel.toShort())
             }
 
-            eq.enabled = preferences.getBoolean(KEY_EQ_ENABLED, true)
+            eq.enabled = preferences.getBoolean(
+                KEY_EQ_ENABLED,
+                true
+            )
         } catch (_: Exception) {
         }
     }
@@ -195,6 +195,7 @@ class MusicService : MediaSessionService() {
             ensureAudioEffects()
 
             val eq = equalizer ?: return
+
             if (band !in 0 until eq.numberOfBands.toInt()) return
 
             val range = eq.bandLevelRange
@@ -257,7 +258,7 @@ class MusicService : MediaSessionService() {
         player?.release()
         player = null
 
-        audioSessionId = 0
+        MusicService.audioSessionId = 0
 
         if (instance === this) {
             instance = null
